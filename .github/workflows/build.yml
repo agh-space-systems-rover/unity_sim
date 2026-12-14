@@ -1,0 +1,104 @@
+name: Build player
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    paths:
+      - 'unity_project/**'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PROJECT_PATH: unity_project/unity_sim
+  ARTIFACT: unity_sim-linux-x86_64.tar.gz
+
+jobs:
+  linux:
+    name: StandaloneLinux64
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write # attach the player to releases on tags
+    steps:
+      # The GameCI editor image alone is ~10 GB.
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v2.0.0
+        with:
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: false
+          docker-images: true
+          preinstalled-runtimes: false
+          swap-storage: false
+
+      - uses: actions/checkout@v7
+
+      # Build on Ubuntu 22.04 (Humble) so the library's glibc/libstdc++
+      # requirements are satisfied on the oldest distro we run on.
+      - name: Build RealSense publisher plugin
+        run: |
+          mkdir -p "$RUNNER_TEMP/plugin"
+          docker run --rm \
+            -v "$PWD/unity_project/unity_rs_publisher_plugin:/src:ro" \
+            -v "$RUNNER_TEMP/plugin:/out" \
+            ubuntu:22.04 bash -euc '
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends cmake g++ make > /dev/null
+              cmake -B /tmp/build -S /src -DCMAKE_BUILD_TYPE=Release
+              cmake --build /tmp/build
+              cp /tmp/build/libUnityRSPublisherPlugin.so /out/'
+          cp "$RUNNER_TEMP/plugin/libUnityRSPublisherPlugin.so" \
+            "$PROJECT_PATH/Assets/Simulation/RealSense/UnityRSPublisherPlugin.so"
+
+      - uses: actions/cache@v6
+        with:
+          path: ${{ env.PROJECT_PATH }}/Library
+          key: Library-StandaloneLinux64-${{ hashFiles('unity_project/unity_sim/Assets/**', 'unity_project/unity_sim/Packages/**', 'unity_project/unity_sim/ProjectSettings/**') }}
+          restore-keys: Library-StandaloneLinux64-
+
+      - name: Build player
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          projectPath: ${{ env.PROJECT_PATH }}
+          targetPlatform: StandaloneLinux64
+          # Unity version comes from ProjectVersion.txt; only generation 4
+          # images exist for Unity 6.3.
+          containerRegistryImageVersion: '4'
+          buildName: unity_sim
+          buildMethod: UnitySim.Build.CiBuild.BuildLinux
+          versioning: None
+
+      - name: Package
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" build
+          tar -C build -czf "$ARTIFACT" \
+            --exclude='*_DoNotShip' \
+            --transform 's,^StandaloneLinux64,unity_sim,' \
+            StandaloneLinux64
+          ls -lh "$ARTIFACT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ env.ARTIFACT }}
+          archive: false
+          retention-days: 30
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" "$ARTIFACT" --clobber

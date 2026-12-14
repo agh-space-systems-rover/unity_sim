@@ -8,6 +8,7 @@ Unity simulation environment for AGH Space Systems robotics projects.
 
 - [Runtime Prerequisites](#runtime-prerequisites)
 - [Getting Started](#getting-started)
+- [Prebuilt Player](#prebuilt-player)
 - [IMU Simulation](#imu-simulation)
 - [GPS Simulation](#gps-simulation)
 - [RealSense Cameras](#realsense-cameras)
@@ -83,6 +84,24 @@ When upgrading, keep in mind:
 
 - **Project Settings -> Player -> Run In Background** must stay enabled. Since Unity 6 the editor honors it in play mode and otherwise throttles the simulation to ~11 FPS whenever its window loses focus.
 - RealSense capture relies on URP's Render Graph **Compatibility Mode**. Since Unity 6.3 the setting only takes effect with the `URP_COMPATIBILITY_MODE` scripting define (set in Player settings); without it every depth pixel is 0. Compatibility Mode is removed in Unity 6.4, so moving past 6.3 LTS requires porting the RealSense capture to the Render Graph API first.
+
+## Prebuilt Player
+
+If you only want to drive the rover around and don't need to edit the scenes, you can skip installing Unity entirely. The [Build player](.github/workflows/build.yml) workflow compiles a standalone Linux player containing every scene (and the RealSense plugin) on each push to `main` and on pull requests that touch the Unity project.
+
+Download `unity_sim-linux-x86_64.tar.gz` from the latest successful run on the [Actions](https://github.com/agh-space-systems-rover/unity_sim/actions/workflows/build.yml) tab (or from a [release](https://github.com/agh-space-systems-rover/unity_sim/releases) for tagged versions), then:
+
+```bash
+tar -xzf unity_sim-linux-x86_64.tar.gz
+# start rosbridge, the TF republisher and the RealSense publisher without Unity
+ros2 launch unity_sim unity_sim.launch.py selective_launch:=manual_unity
+# in another terminal, pick a map with -scene (defaults to ERC2023)
+./unity_sim/unity_sim -scene ERC2026
+```
+
+An unknown scene name makes the player log the list of available scenes and exit. Add `-screen-fullscreen 0 -screen-width 1280 -screen-height 720` to run in a window. On NixOS run the player through an FHS environment such as `steam-run`.
+
+The workflow needs a Unity Personal license in the repository secrets `UNITY_LICENSE` (contents of `Unity_lic.ulf`), `UNITY_EMAIL` and `UNITY_PASSWORD`. See [GameCI activation](https://game.ci/docs/github/activation#personal-license) for how to obtain the `.ulf` file.
 
 ## IMU Simulation
 
