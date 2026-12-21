@@ -76,6 +76,9 @@ public:
 		// Abstract socket (leading NUL): bound to the network namespace, so
 		// Unity on the host can connect to a publisher in a container that
 		// shares the host network. It disappears when the socket is closed.
+		// Every byte up to the address length is part of the name, so the
+		// length is exactly sun_family plus the name (sizeof - 1 drops the
+		// literal's terminating NUL). Same in the Unity plugin (main.cpp).
 		constexpr char socket_name[] = "\0unity_rs_publisher";
 		memcpy(server_addr.sun_path, socket_name, sizeof(socket_name) - 1);
 

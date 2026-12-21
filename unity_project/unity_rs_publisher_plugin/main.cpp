@@ -3,8 +3,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <fstream>
-#include <iostream>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -19,6 +17,10 @@
 // "@unity_rs_publisher". Abstract sockets belong to the network namespace, not
 // to the filesystem, so Unity on the host reaches a publisher running in a
 // container that shares the host network.
+//
+// Unity loads this library with the host's libstdc++. Do not include
+// <iostream> or <fstream>: built with GCC 13+ (Ubuntu 24.04), they require
+// GLIBCXX_3.4.32, which Ubuntu 22.04 and Debian 12 hosts do not have.
 
 // std::ofstream log_file("/tmp/unity_rs_publisher_plugin.log");
 // std::mutex    log_mutex;
@@ -94,6 +96,10 @@ API_EXPORT void OpenBridgeConnection(
 				struct sockaddr_un server_addr;
 				memset(&server_addr, 0, sizeof(server_addr));
 				server_addr.sun_family = AF_UNIX;
+				// Abstract name: a leading NUL, then the name. Every byte up to
+				// the address length is part of the name, so the length is
+				// exactly sun_family plus the name (sizeof - 1 drops the
+				// literal's terminating NUL). Same in unity_rs_publisher_node.
 				constexpr char socket_name[] = "\0unity_rs_publisher";
 				memcpy(
 				    server_addr.sun_path, socket_name, sizeof(socket_name) - 1

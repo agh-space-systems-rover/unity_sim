@@ -53,8 +53,10 @@ class UnitySim(rclpy.node.Node):
             self.get_logger().info("Native plugin not found or outdated. Building it now...")
 
             # Build unity_rs_publisher_plugin using CMake: on the host in
-            # Distrobox, else locally. A Docker image (Ubuntu 24.04) has an
-            # older glibc than a typical host, so the result runs on the host.
+            # Distrobox, else locally, so that Docker users need no compiler
+            # on the host. Unity loads it with the host's libstdc++: a build
+            # in the Ubuntu 24.04 image needs GCC 12's (GLIBCXX_3.4.30), which
+            # Ubuntu 22.04+ and Debian 12+ have (see main.cpp).
             cmd_prefix = ["distrobox-host-exec"] if self.running_in_distrobox else []
 
             native_plugin_build_dir = native_plugin_dir + "/build"
@@ -123,7 +125,7 @@ class UnitySim(rclpy.node.Node):
             scene_path,
         ]
         self.kill_cmd = " ".join(
-            self.host_exec + ["pkill -9 -f unity_sim/unity_project 2>&1 > /dev/null"]
+            self.host_exec + ["pkill -9 -f unity_sim/unity_project > /dev/null 2>&1"]
         )
 
         # Unity needs Unity Hub and its Licensing Client in the interactive user session.
