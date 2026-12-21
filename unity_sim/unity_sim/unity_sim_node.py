@@ -9,13 +9,25 @@ from ament_index_python import get_package_share_path
 from unity_sim.util import find_unity_version
 
 
-def run_and_get_output(cmd: str) -> tuple[int, str, str]:
-    # prepend distrobox-host-exec if running in Distrobox and not already present
-    if "DISTROBOX_HOST_HOME" in os.environ and not cmd.startswith("distrobox-host-exec"):
-        cmd = "distrobox-host-exec " + cmd
+def host_exec_prefix() -> list[str]:
+    # Command that runs its arguments on the host: distrobox-host-exec in
+    # Distrobox, $HOST_EXEC in other containers, nothing on a native install.
+    if "DISTROBOX_HOST_HOME" in os.environ:
+        return ["distrobox-host-exec"]
+    return os.environ.get("HOST_EXEC", "").split()
 
+
+def host_home() -> str:
+    return (
+        os.environ.get("DISTROBOX_HOST_HOME")
+        or os.environ.get("HOST_HOME")
+        or os.environ["HOME"]
+    )
+
+
+def run_and_get_output(cmd: str) -> tuple[int, str, str]:
     proc = subprocess.run(
-        cmd.split(),
+        host_exec_prefix() + cmd.split(),
         capture_output=True,
         text=True,
     )
@@ -28,21 +40,23 @@ class UnitySim(rclpy.node.Node):
 
         # Find paths.
         project_dir = str(get_package_share_path("unity_sim") / "unity_project")
-        # (Either Distrobox host home or just $HOME without Distrobox.)
         self.running_in_distrobox = "DISTROBOX_HOST_HOME" in os.environ
-        home = (
-            os.environ.get("DISTROBOX_HOST_HOME")
-            if self.running_in_distrobox
-            else os.environ.get("HOME")
-        )
+        self.host_exec = host_exec_prefix()
+        home = host_home()
 
-        # Check if Native Plugin is installed and build it if it isn't.
+        # Build the native plugin if it is missing or older than its source.
         plugin_asset_path = f"{project_dir}/unity_sim/Assets/Simulation/RealSense/UnityRSPublisherPlugin.so"
         native_plugin_dir = os.path.abspath(project_dir + "/unity_rs_publisher_plugin")
-        if not os.path.exists(plugin_asset_path):
-            self.get_logger().info("Native plugin not found. Building it now...")
+        if not os.path.exists(plugin_asset_path) or os.path.getmtime(
+            plugin_asset_path
+        ) < os.path.getmtime(f"{native_plugin_dir}/main.cpp"):
+            self.get_logger().info("Native plugin not found or outdated. Building it now...")
 
-            # Build unity_rs_publisher_plugin on the host using CMake
+            # Build unity_rs_publisher_plugin using CMake: on the host in
+            # Distrobox, else locally, so that Docker users need no compiler
+            # on the host. Unity loads it with the host's libstdc++: a build
+            # in the Ubuntu 24.04 image needs GCC 12's (GLIBCXX_3.4.30), which
+            # Ubuntu 22.04+ and Debian 12+ have (see main.cpp).
             cmd_prefix = ["distrobox-host-exec"] if self.running_in_distrobox else []
 
             native_plugin_build_dir = native_plugin_dir + "/build"
@@ -89,7 +103,7 @@ class UnitySim(rclpy.node.Node):
         # Find Unity installation in ~/Unity/Hub/Editor/<version>.
         version = find_unity_version(project_dir)
         unity_dir = os.path.join(home, "Unity/Hub/Editor", version)
-        if not os.path.isdir(unity_dir):
+        if subprocess.run(self.host_exec + ["test", "-d", unity_dir]).returncode != 0:
             raise RuntimeError(
                 f"Failed to find Unity {version} at {unity_dir}.\nPlease install it on the host using Unity Hub.\nSee: https://unity.com/releases/editor/archive"
             )
@@ -105,17 +119,17 @@ class UnitySim(rclpy.node.Node):
         #     os.path.join(unity_dir, "Editor/Unity") + " -force-glcore -openfile " + scene_path
         # )
         # ^ Force GL Core is required for newer Unity versions to avoid multi-camera screen flicker.
-        run_cmd_unity = (
-            os.path.join(unity_dir, "Editor/Unity") + " -openfile " + scene_path
+        run_cmd_unity = self.host_exec + [
+            os.path.join(unity_dir, "Editor/Unity"),
+            "-openfile",
+            scene_path,
+        ]
+        self.kill_cmd = " ".join(
+            self.host_exec + ["pkill -9 -f unity_sim/unity_project > /dev/null 2>&1"]
         )
-        if self.running_in_distrobox:
-            run_cmd_unity = "distrobox-host-exec " + run_cmd_unity
-        self.kill_cmd = "pkill -9 -f unity_sim/unity_project 2>&1 > /dev/null"
 
         # Unity needs Unity Hub and its Licensing Client in the interactive user session.
-        hub_args = ["unityhub"]
-        if self.running_in_distrobox:
-            hub_args = ["distrobox-host-exec"] + hub_args
+        hub_args = self.host_exec + ["unityhub"]
 
         retcode, stdout, _ = run_and_get_output("ps aux")
         if retcode == 0 and "unityhub" not in stdout:
@@ -140,9 +154,9 @@ class UnitySim(rclpy.node.Node):
         time.sleep(3)
 
         # Run Unity in background.
-        self.get_logger().info(f"Running Unity with command: {run_cmd_unity}")
+        self.get_logger().info(f"Running Unity with command: {' '.join(run_cmd_unity)}")
         self.process = subprocess.Popen(
-            run_cmd_unity.split(),
+            run_cmd_unity,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
@@ -156,8 +170,6 @@ class UnitySim(rclpy.node.Node):
 
     def timer_callback(self):
         if self.terminating:
-            if self.running_in_distrobox:
-                self.kill_cmd = "distrobox-host-exec " + self.kill_cmd
             self.get_logger().info("Shutting down Unity:\n" + self.kill_cmd)
             os.system(self.kill_cmd)
             raise KeyboardInterrupt
